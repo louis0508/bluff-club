@@ -4,6 +4,10 @@
 
 **開始玩：<https://louis0508.github.io/bluff-club/>**
 
+<p align="center">
+  <a href="https://louis0508.github.io/bluff-club/"><img src="poster.webp" width="480" alt="玩法：一個人當想想，舉著怪詞卡「早安雞」問誰說真的。三個人各說各話，兩個是長鼻子的瞎掰人，一個是有光環的老實人。抓對老實人，想想和老實人各得 1 分；抓錯，瞎掰人得 2 分。"></a>
+</p>
+
 3–10 人圍成一圈，一支手機照座位傳著看。不用下載、不用註冊。手機瀏覽器選「加入主畫面」後，沒有網路也能玩。
 
 ## 怎麼玩
