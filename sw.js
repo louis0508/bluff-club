@@ -1,5 +1,5 @@
 // 自動產生。
-const cacheName = "bluffology-2f48edc823bb4f92";
+const cacheName = "bluffology-a64c125c611a4fcb";
 const files = ["./","index.html","style.css","engine.js","fit.js","faces.js","motion.js","sound.js","app.js","question-bank.js","poster.webp","manifest.webmanifest","icon-192.png","icon-512.png"];
 const scope = new URL(self.registration.scope);
 const assetURLs = new Set(files.map(file => new URL(file, scope).href));

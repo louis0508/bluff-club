@@ -28,6 +28,9 @@
   });
   const ls = box(area('localStorage')), ss = box(area('sessionStorage'));
   const prefs = Object.assign({ name: '', sound: true, cycles: 1, talkSeconds: 0, decks: null, names: ['', '', '', ''] }, ls.get(KEYS.prefs, {}));
+  // 保留未入座的頭像，交換造型、增減人數都不會重複。
+  if (!Array.isArray(prefs.colors) || prefs.colors.length !== F.COLORS.length ||
+      !F.COLORS.every((_, i) => prefs.colors.includes(i))) prefs.colors = F.COLORS.map((_, i) => i);
   const savePrefs = () => ls.set(KEYS.prefs, prefs);
   const allDecks = () => BANK.decks.map(d => d.name);
   if (!Array.isArray(prefs.decks) || !prefs.decks.some(d => allDecks().includes(d))) prefs.decks = allDecks();
@@ -36,6 +39,7 @@
   // ---------- helpers ----------
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const P = {
+    edit: '<path d="m4 15 12-12 5 5-12 12-6 1zM14 5l5 5"/>',
     play: '<path d="m7 4 13 8-13 8z" fill="currentColor"/>',
     users: '<circle cx="9" cy="7" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2zm12-15a3 3 0 0 1 0 6m2 2c3 1 4 3 4 7"/>',
     cards: '<rect x="8" y="6" width="12" height="15" rx="2.500"/><path d="m6 17-2-13 11-1"/>',
@@ -104,7 +108,7 @@
       const key = term + '|' + w + '|' + h;
       if (el._fit === key) continue;
       let r = fitCache.get(key);
-      if (!r) { r = layoutTerm(cuts.get(term) || [term], widthOf, w * .985, h * .985); fitCache.set(key, r); }
+      if (!r) { r = layoutTerm(cuts.get(term) || [term], widthOf, w * .965, h * .92); fitCache.set(key, r); }
       el._fit = key;
       el.innerHTML = `<span class="tall" style="transform:translate(-50%,-50%) scale(${(r.size / 100).toFixed(4)},${(r.size * r.stretch / 100).toFixed(4)})">${r.lines.map(l => `<span>${esc(l.trim())}</span>`).join('')}</span>`;
     }
@@ -226,17 +230,30 @@
 
   const tryRow = () => round('practice-next', 'shuffle', '換一張') + (ui.practiceFlip ? sourceLink(BANK.practice[ui.practice]) : `<span class="tapme">${icon('finger')}</span>`);
 
+  function facesHtml(selected, { seat, members = [] } = {}) {
+    const faces = F.NICK.map((nick, color) => {
+      const other = prefs.colors.indexOf(color);
+      const swap = seat !== undefined && other < prefs.names.length && other !== seat;
+      const taken = members.some(m => m.color === color && m.id !== net.view?.you);
+      const label = nick + (swap ? `，與第 ${other + 1} 位交換` : taken ? '，已選用' : '');
+      return flat('choose-face', F.face(color, { detail: false }) + `<small>${swap ? '換 ' + (other + 1) + ' 號' : nick}</small>`,
+        'swatch', `data-val="${color}" aria-label="${label}" aria-pressed="${selected === color}" ${taken ? 'disabled' : ''}`);
+    });
+    return `<div class="swatches" role="group" aria-label="選頭像" ${seat === undefined ? '' : `data-seat="${seat}"`}>${faces.join('')}</div>`;
+  }
+
   // ---------- entry (create / join) ----------
   function entryPage() {
     flood(F.BLUE);
     const join = ui.entry === 'join';
-    return `<main class="narrow">
+    return `<main class="narrow entry">
       <div class="pagebar">${round('home', 'back', '回首頁')}</div>
       <section class="sheet">
         <div class="seg wide" role="group">${flat('entry', '開房間', 'seg-btn' + (join ? '' : ' on'), 'data-val="create"')}${flat('entry', '加入', 'seg-btn' + (join ? ' on' : ''), 'data-val="join"')}</div>
         <form class="form" data-form="${join ? 'join' : 'create'}" autocomplete="off">
           ${join ? `<label class="field"><span>房間代碼</span><input class="code-input" name="code" inputmode="latin" autocapitalize="characters" maxlength="4" placeholder="ABCD" value="${esc(ui.code)}" required></label>` : ''}
           <label class="field"><span>你的名字</span><input name="name" maxlength="10" placeholder="阿瞎" value="${esc(prefs.name)}" required></label>
+          <div class="field"><b>選頭像</b>${facesHtml(prefs.color)}</div>
           <p class="error" role="alert">${esc(ui.error)}</p>
           <button class="btn main" type="submit" ${ui.busy ? 'disabled' : ''}><span class="cap">${ui.busy ? '<span class="dots"><i></i><i></i><i></i></span>' : icon('play') + (join ? '入座' : '開房間')}</span></button>
         </form>
@@ -275,6 +292,13 @@
     mount('lobby', LOBBY);
     const meHost = v.host === v.you;
     const online = v.members.filter(m => m.online);
+    const editing = dialog.open && $dialog.querySelector('[data-form="rename"]');
+    if (editing) {
+      // 房友可能同時換頭像。保留已輸入的名字與目前選擇，衝突時提示換一個。
+      editing.querySelectorAll('.swatch').forEach(button => {
+        button.disabled = v.members.some(m => m.id !== v.you && m.color === Number(button.dataset.val));
+      });
+    }
     patch('l-bar', round('leave', 'door', '離開房間') + round('rules', 'help', '玩法'));
     patch('l-invite', `<div class="invite">
         <div class="code-block"><strong aria-label="房間代碼 ${[...v.code].join(' ')}">${esc(v.code)}</strong>
@@ -285,7 +309,7 @@
     const empty = Math.max(0, 3 - online.length);
     M.morph(() => patch('l-members', v.members.map(m => {
       const mine = m.id === v.you;
-      return `<${mine ? 'button type="button" data-act="me-edit"' : 'div'} class="who ${m.online ? '' : 'off'}">${ava(m, { crown: m.id === v.host, detail: false }, '', m.id)}<b>${esc(m.name)}</b>${mine ? '<i class="tag">你</i>' : meHost ? `<span class="kick">${round('kick', 'close', '請 ' + esc(m.name) + ' 離開', 'mini', `data-id="${esc(m.id)}"`)}</span>` : ''}</${mine ? 'button' : 'div'}>`;
+      return `<${mine ? 'button type="button" data-act="me-edit"' : 'div'} class="who ${m.online ? '' : 'off'}">${ava(m, { crown: m.id === v.host, detail: false }, '', m.id)}<b>${esc(m.name)}</b>${mine ? '<i class="tag">編輯我</i>' : meHost ? `<span class="kick">${round('kick', 'close', '請 ' + esc(m.name) + ' 離開', 'mini', `data-id="${esc(m.id)}"`)}</span>` : ''}</${mine ? 'button' : 'div'}>`;
     }).join('') + '<div class="who ghost"><span class="ava">？</span><b>&nbsp;</b></div>'.repeat(empty)));
     patch('l-settings', settingsHtml(v.settings, meHost, online.length) + `<p class="error" role="alert">${esc(ui.error)}</p>`);
     patch('l-actions', meHost ? btn('start', icon('cards') + '發牌', 'main', online.length < 3 ? 'disabled' : '') : '<p class="waiting"><span class="dots"><i></i><i></i><i></i></span></p>');
@@ -293,11 +317,11 @@
 
   function meModal() {
     const v = net.view, me = v.members.find(m => m.id === v.you);
-    modal('你', `<form class="form" data-form="rename"><label class="field"><span>名字</span><input name="name" maxlength="10" value="${esc(me?.name || '')}"></label>
-      <div class="swatches">${F.COLORS.map((c, i) => {
-        const taken = v.members.some(m => m.color === i && m.id !== v.you);
-        return `<button type="button" class="flat swatch ${me?.color === i ? 'on' : ''}" data-act="color" data-val="${i}" ${taken ? 'disabled' : ''} aria-label="${F.NICK[i]}${taken ? '（有人選了）' : ''}"><span class="cap">${F.face(i, { detail: false })}</span></button>`;
-      }).join('')}</div><button class="btn main" type="submit"><span class="cap">${icon('check')}好了</span></button></form>`);
+    modal('編輯玩家', `<form class="form" data-form="rename">
+      <label class="field"><span>名字</span><input name="name" maxlength="10" required value="${esc(me.name)}"></label>
+      ${facesHtml(me.color, { members: v.members })}
+      <p class="error" role="alert"></p>
+      <div class="acts">${btn('close', '取消', 'paper')}<button class="btn main" type="submit"><span class="cap">${icon('check')}儲存</span></button></div></form>`);
   }
 
   function shareLink(code) {
@@ -338,10 +362,8 @@
   const TABLE = `<div class="table">
     <header class="tbar" id="r-bar"></header>
     <div class="deckzone">
-      <div class="perch" id="r-judge"></div>
       <div class="qcard under" aria-hidden="true"></div>
       <article class="qcard" id="r-card"></article>
-      <div class="grip" id="r-grip"></div>
     </div>
     <section class="stage" id="r-stage" aria-live="polite"></section>
     <div class="foot"><div class="dock" id="r-dock"></div><div class="acts" id="r-actions"></div></div>
@@ -359,7 +381,9 @@
     const pips = v.phase === 'final' ? '' : v.rounds <= 10
       ? `<span class="pips" role="img" aria-label="第 ${v.turn} 回合，共 ${v.rounds} 回合">${Array.from({ length: v.rounds }, (_, i) => `<i class="${i + 1 < v.turn ? 'done' : i + 1 === v.turn ? 'now' : ''}"></i>`).join('')}</span>`
       : `<span class="count">${v.turn}/${v.rounds}</span>`;
-    return `<div>${pips}${ctx.mode === 'online' ? `<span class="count">${esc(net.code)}</span>` : ''}</div><div>${round('rules', 'help', '玩法', 'ghost')}${round('menu', 'menu', '選單', 'ghost')}</div>`;
+    const judge = v.round && v.phase !== 'reveal' ? v.round.judge : null;
+    const badge = judge ? `<div class="judge">${ava(playerOf(v, judge), { mood: 'judge' })}<div><small>想想</small><b>${nameOf(v, judge)}</b></div></div>` : '';
+    return `<div>${pips}${ctx.mode === 'online' ? `<span class="count">${esc(net.code)}</span>` : ''}</div>${badge}<div>${round('rules', 'help', '玩法', 'ghost')}${round('menu', 'menu', '選單', 'ghost')}</div>`;
   }
 
   // 一格人。整桌共用，所以同一張臉換階段時會自己滑到新位置。
@@ -438,12 +462,13 @@
 
   // Bottom action bar: only the buttons this seat may press.
   const WAIT = '<p class="waiting"><span class="dots"><i></i><i></i><i></i></span></p>';
+  const nextName = (v, id) => `<span class="next-name">${nameOf(v, id)}</span>`;
   function actionsHtml(ctx) {
     const v = ctx.v, r = v.round, run = ctx.canRun, online = ctx.mode === 'online';
     const small = (id, opts) => ava(playerOf(v, id), { detail: false, ...opts }, 'in');
     switch (v.phase) {
       case 'topic':
-        if (run) return btn(online ? 'swap' : 'know', icon('shuffle') + '聽過', 'paper side', v.canSwap ? '' : 'disabled') + btn('deal', icon('cards') + '發牌', 'main');
+        if (run) return btn(online ? 'swap' : 'know', icon('shuffle') + '換題', 'paper side', v.canSwap ? '' : 'disabled') + btn('deal', icon('cards') + '發牌', 'main');
         return ctx.role === 'watch' ? WAIT : btn('know', icon('ear') + '我聽過', 'paper', v.canSwap ? '' : 'disabled');
       case 'deal':
         return online && run ? btn('talk', icon('mic') + '開始講', r.peeked.length < r.speakers.length ? 'paper' : 'main') : WAIT;
@@ -452,13 +477,13 @@
         const accuse = !online || ctx.role === 'judge' ? round('vote', 'search', '現在就抓人', 'blue') : '';
         if (cur && cur === ctx.me) return btn('next', icon('check') + '講完了', 'main');
         if (cur === undefined) return run ? btn('vote', icon('search') + '抓人！', 'main') : WAIT;
-        if (run) return accuse + btn('next', after ? '換' + small(after) + nameOf(v, after) : icon('search') + '抓人！', 'main');
+        if (run) return accuse + btn('next', after ? '換' + small(after) + nextName(v, after) : icon('search') + '抓人！', 'main');
         return WAIT;
       }
       case 'vote':
         if (ctx.role !== 'judge' && (online || !run)) return WAIT;
         return (!online && r.speaker < r.speakers.length ? round('talk-more', 'back', '回去繼續聽') : '') +
-          (ui.pick ? btn('confirm-pick', small(ui.pick) + '就是你！', 'main') : '<p class="ask">誰說真的？</p>');
+          (ui.pick ? btn('confirm-pick', small(ui.pick) + '就選' + nextName(v, ui.pick), 'main') : '<p class="ask">點出老實人！</p>');
       case 'reveal':
         return run ? btn('advance', v.turn >= v.rounds ? icon('cup') + '誰是瞎掰王？' : '下一題' + icon('next'), 'main') : WAIT;
       case 'final':
@@ -495,7 +520,8 @@
   function fitCards() {
     document.querySelectorAll('.idcard .id-text').forEach(holder => {
       const text = holder.firstElementChild;
-      if (!holder.clientHeight || holder._for === holder.clientHeight) return;
+      const dimensions = holder.clientWidth + ':' + holder.clientHeight;
+      if (!holder.clientHeight || holder._for === dimensions) return;
       const pad = getComputedStyle(holder), room = holder.clientHeight - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom);
       const wide = holder.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
       const lines = text.innerHTML.split('<br>').map(l => cells(l.replace(/&[a-z#0-9]+;/g, '字')));
@@ -503,7 +529,7 @@
       while (size > 13 && lines.reduce((n, l) => n + Math.max(1, Math.ceil(l * size / (wide - size * .4))), 0) * size * 1.5 > room) size--;
       text.style.fontSize = size + 'px';
       while (size > 13 && text.offsetHeight > room) text.style.fontSize = --size + 'px';
-      holder._for = holder.clientHeight;
+      holder._for = dimensions;
     });
   }
 
@@ -514,6 +540,7 @@
     const on = v.phase === 'deal' && (isLocal || ['honest', 'bluffer'].includes(ctx.role));
     wrap.classList.toggle('on', on);
     wrap.inert = !on;
+    $app.querySelector('.table').inert = on;
     clearTimeout(handClear);
     if (!on) {
       if (handShown) handClear = setTimeout(() => { patch('o-card', ''); patch('o-foot', ''); }, 450);
@@ -551,7 +578,7 @@
     }
     if (isLocal) {
       const after = r.speakers[local.handoff.i + 1];
-      patch('o-foot', local.handoff.opened ? btn('ho-next', after ? icon('phone') + '傳給' + ava(playerOf(v, after), { detail: false }, 'in') + nameOf(v, after) : icon('mic') + '開始講', 'main') : '');
+      patch('o-foot', local.handoff.opened ? btn('ho-next', after ? icon('phone') + '傳給' + ava(playerOf(v, after), { detail: false }, 'in') + nextName(v, after) : icon('mic') + '開始講', 'main') : '<p class="peek-tip">輪到你了嗎？點牌看身分</p>');
     } else {
       patch('o-foot', `<div class="queue" style="--n:${r.speakers.length}">${r.speakers.map(x => `<span class="${r.peeked.includes(x) ? 'ok' : 'wait'}">${ava(playerOf(v, x), { detail: false }, 'sm')}${r.peeked.includes(x) ? `<i class="mark">${icon('check')}</i>` : ''}</span>`).join('')}</div>${ctx.canRun ? btn('talk', icon('mic') + '開始講', r.peeked.length < r.speakers.length ? 'paper' : 'main') : ''}`);
     }
@@ -601,16 +628,17 @@
     document.body.classList.add('on-table');
     if (changed) { ui.pick = null; closePeek(); if (!isNew) dramaEnd(); }
     M.morph(() => {
-      if (mount('table', TABLE)) { handShown = ''; wireCard(); keepAwake(true); }
+      if (mount('table', TABLE)) {
+        resizeCards.disconnect();
+        for (const id of ['r-card', 'o-card', 'peek-layer']) resizeCards.observe(document.getElementById(id));
+        handShown = ''; wireCard(); keepAwake(true);
+      }
       const root = $app.querySelector('.table');
       root.dataset.mode = ctx.mode;
       if (root.dataset.phase !== v.phase) { root.dataset.phase = v.phase; document.body.dataset.phase = v.phase; }
       flood(v.phase === 'reveal' ? (r.choice === r.truth ? F.YELLOW : F.RED) : FLOODS[v.phase]);
       patch('r-bar', tableBar(ctx));
       if (r && v.phase !== 'final') {
-        const j = playerOf(v, r.judge);
-        patch('r-judge', ava(j, { mood: 'judge' }, '', r.judge));
-        patch('r-grip', `<i class="l" style="--c:${F.COLORS[j.color % 10]}"><u></u><u></u><u></u></i><b>${nameOf(v, r.judge)}</b><i class="r" style="--c:${F.COLORS[j.color % 10]}"><u></u><u></u><u></u></i>`);
         if (patch('r-card', word(r.term) + dirsHtml(r.directions)) && !isNew) dealIn();
       }
       patch('r-stage', stageHtml(ctx) + reactsHtml(ctx));
@@ -633,6 +661,7 @@
   function onPhaseChange(ctx, prevKey) {
     const v = ctx.v;
     window.scrollTo(0, 0);
+    document.getElementById('r-stage').scrollTop = 0;
     if (!prevKey) return;
     if (v.note) toast(v.note);
     if (v.phase === 'topic') Sound.play('flip');
@@ -696,12 +725,19 @@
   }
   setInterval(tick, 250);
 
+  // 尺寸也會因下一位的名字、瀏覽器工具列或字型載入而變動。
+  const resizeCards = new ResizeObserver(() => { fitWords(); fitCards(); });
   let sizeTimer = 0;
   window.addEventListener('resize', () => {
     cancelAnimationFrame(sizeTimer);
-    sizeTimer = requestAnimationFrame(() => { fitWords(); fitCards(); placeSeats(); });
+    sizeTimer = requestAnimationFrame(() => { fitWords(); fitCards(); });
   });
-  document.fonts?.addEventListener?.('loadingdone', () => { fitCache.clear(); document.querySelectorAll('.q-word').forEach(el => { el._fit = ''; }); fitWords(); });
+  document.fonts?.addEventListener?.('loadingdone', () => {
+    fitCache.clear();
+    document.querySelectorAll('.q-word').forEach(el => { el._fit = ''; });
+    document.querySelectorAll('.id-text').forEach(el => { el._for = ''; });
+    fitWords(); fitCards();
+  });
 
   // ---------- peeking ----------
   let peekTimer = null, peekStart = 0, peekEl = null;
@@ -778,64 +814,56 @@
 
   // ---------- local (pass-and-play) ----------
   function saveLocal() { ls.set(KEYS.local, local); }
-  const SETUP = `<main class="setup"><div class="ring" id="ring"><div class="tabletop"><div class="stepper">${round('local-minus', 'minus', '減少一人')}<b id="count"></b>${round('local-plus', 'plus', '增加一人')}</div></div><i class="ring-phone" id="ring-phone">${icon('phone')}</i></div>
-    <p class="error" id="s-error" role="alert"></p></main>
-    <div class="playbar">${round('home', 'back', '回首頁')}${btn('local-start', icon('play') + '開始', 'main')}${round('settings', 'gear', '設定')}</div>`;
+  const SETUP = `<main class="setup narrow">
+    <header class="pagebar">${round('home', 'back', '回首頁')}<h1>誰來瞎掰？</h1>${round('settings', 'gear', '遊戲設定')}</header>
+    <section class="sheet roster">
+      <div class="stepper"><b>玩家人數</b>${round('local-minus', 'minus', '減少一人')}<strong id="count" aria-live="polite"></strong>${round('local-plus', 'plus', '增加一人')}</div>
+      <p>照座位順序填名字，點頭像換造型</p>
+      <ol id="seats"></ol>
+    </section>
+    <div class="playbar"><p class="error" id="s-error" role="alert"></p>${btn('local-start', icon('play') + '開始遊戲', 'main')}</div>
+  </main>`;
+
   function renderSetup() {
     flood(F.BLUE);
     const fresh = mount('setup', SETUP);
-    const ring = document.getElementById('ring'), n = prefs.names.length;
-    const seats = [...ring.querySelectorAll('.seat:not(.gone)')];
-    for (let i = seats.length; i < n; i++) {
-      const el = document.createElement('label');
-      el.className = 'seat';
-      el.innerHTML = `<span class="seat-in">${`<span class="ava">${F.face(i, { detail: false })}</span>`}<input data-name="${i}" maxlength="10" enterkeyhint="done" placeholder="${F.NICK[i]}" value="${esc(prefs.names[i])}" aria-label="第 ${i + 1} 位的名字"></span>`;
-      ring.appendChild(el);
-      M.pop(el.firstElementChild, fresh ? i * 45 : 60);
-    }
-    for (const el of seats.slice(n)) {
-      el.classList.add('gone');
-      const a = M.play(el.firstElementChild, [{ transform: 'none', opacity: 1 }, { transform: 'scale(.3)', opacity: 0 }], { duration: 180, easing: 'ease-in', fill: 'both' });
-      a ? a.finished.then(() => el.remove(), () => el.remove()) : el.remove();
+    const list = document.getElementById('seats'), n = prefs.names.length;
+    while (list.children.length > n) list.lastElementChild.remove();
+    for (let i = 0; i < n; i++) {
+      let row = list.children[i];
+      if (!row) {
+        row = document.createElement('li');
+        row.className = 'seat';
+        row.innerHTML = `<b>${i + 1}</b><button type="button" data-act="local-face" data-seat="${i}"></button>
+          <label><input data-name="${i}" maxlength="10" autocomplete="off" value="${esc(prefs.names[i])}" aria-label="第 ${i + 1} 位的名字">${icon('edit')}</label>`;
+        list.appendChild(row);
+        M.pop(row, fresh ? i * 45 : 0);
+      }
+      const color = prefs.colors[i], button = row.querySelector('button'), input = row.querySelector('input');
+      if (button.dataset.color !== String(color)) {
+        button.dataset.color = color;
+        button.innerHTML = ava({ color }) + `<i>${icon('loop')}</i>`;
+        button.setAttribute('aria-label', `第 ${i + 1} 位換頭像，目前是${F.NICK[color]}`);
+        input.placeholder = F.NICK[color];
+      }
+      input.enterKeyHint = i === n - 1 ? 'done' : 'next';
     }
     document.getElementById('count').textContent = n;
-    ring.querySelector('[data-act="local-minus"]').disabled = n <= 3;
-    ring.querySelector('[data-act="local-plus"]').disabled = n >= 10;
+    $app.querySelector('[data-act="local-minus"]').disabled = n <= 3;
+    $app.querySelector('[data-act="local-plus"]').disabled = n >= F.COLORS.length;
     document.getElementById('s-error').textContent = ui.error;
-    placeSeats(fresh);
-  }
-  // 座位照順時針排成一圈，手機繞著圈傳：不用寫字也知道要圍坐、照順序。
-  let phoneTour = null, tourKey = '';
-  function placeSeats(instant = false) {
-    const ring = document.getElementById('ring');
-    if (!ring) return;
-    const seats = [...ring.querySelectorAll('.seat:not(.gone)')], n = seats.length;
-    const W = ring.clientWidth, H = ring.clientHeight, rx = Math.min(W / 2 - 46, 220), ry = Math.min(H / 2 - 50, rx * (1 + n * .06));
-    Object.assign(ring.querySelector('.tabletop').style, { width: rx * 1.300 + 'px', height: ry * 1.260 + 'px' });
-    const spot = (i, k = 1) => { const a = Math.PI / 2 + i / n * Math.PI * 2; return [W / 2 + Math.cos(a) * rx * k, H / 2 + Math.sin(a) * ry * k]; };
-    seats.forEach((el, i) => {
-      const [x, y] = spot(i);
-      if (instant || !el.style.transform) { el.style.transition = 'none'; el.style.transform = `translate(${x}px,${y}px)`; el.offsetWidth; el.style.transition = ''; }
-      else el.style.transform = `translate(${x}px,${y}px)`;
-    });
-    const key = [n, W, H].join();
-    if (key === tourKey && phoneTour?.effect?.target?.isConnected) return;
-    tourKey = key;
-    phoneTour?.cancel();
-    const phone = document.getElementById('ring-phone'), frames = [];
-    for (let i = 0; i <= n; i++) {
-      const [x, y] = spot(i, .6), t = `translate(${x}px,${y}px)`;
-      frames.push({ transform: t, offset: i / n, easing: 'linear' });
-      if (i < n) frames.push({ transform: t, offset: (i + .45) / n, easing: 'cubic-bezier(.5,0,.1,1)' });
-    }
-    phone.style.transform = frames[0].transform;
-    phoneTour = M.reduced() ? null : phone.animate(frames, { duration: n * 800, iterations: Infinity });
   }
 
   function localStart() {
-    const players = prefs.names.map((n, i) => ({ id: 'p' + i, name: n.trim() || F.NICK[i], color: i }));
+    const players = prefs.names.map((n, i) => ({ id: 'p' + i, name: n.trim() || F.NICK[prefs.colors[i]], color: prefs.colors[i] }));
     const fail = msg => { ui.error = msg; ui.page === 'local-setup' ? render() : toast(msg, 'bad'); };
-    if (new Set(players.map(p => p.name)).size !== players.length) return fail('有兩個人同名');
+    const duplicate = players.findIndex((p, i) => players.slice(0, i).some(other => p.name === other.name));
+    if (duplicate >= 0) {
+      const first = players.findIndex(p => p.name === players[duplicate].name);
+      fail(`第 ${first + 1}、${duplicate + 1} 位同名，換個名字吧`);
+      document.querySelector(`input[data-name="${duplicate}"]`)?.focus();
+      return;
+    }
     const ratings = ls.get(KEYS.ratings, {});
     const avoid = Object.keys(ratings).filter(t => ratings[t] !== 'fun');
     try {
@@ -922,6 +950,11 @@
   }
 
   function enterRoom(code, token, view) {
+    const me = view.members.find(m => m.id === view.you);
+    if (me) {
+      if (ui.page === 'entry' && prefs.color != null && me.color !== prefs.color) toast(`已入座，頭像是${F.NICK[me.color]}，可在大廳更換`);
+      prefs.color = me.color; prefs.name = me.name; savePrefs();
+    }
     net.code = code; net.token = token; net.view = null;
     ss.set(KEYS.room, { code, token });
     history.replaceState(null, '', '?room=' + code);
@@ -952,6 +985,7 @@
   function disconnect() { if (net.es) { net.es.close(); net.es = null; } }
   function leaveLocally(message) {
     disconnect();
+    if (dialog.open) closeModal();
     ss.del(KEYS.room);
     net.code = ''; net.token = ''; net.view = null;
     history.replaceState(null, '', location.pathname);
@@ -1052,8 +1086,12 @@
   function go(pageName) { ui.page = pageName; ui.error = ''; render(); }
 
   function render() {
-    if (ui.page === 'room' && net.view?.match) { renderTable(); watchSpeaker(tableCtx()); return; }
+    if (ui.page === 'room' && net.view?.match) {
+      if (dialog.open && $dialog.querySelector('[data-form="rename"]')) closeModal();
+      renderTable(); watchSpeaker(tableCtx()); return;
+    }
     if (ui.page === 'local' && local) { renderTable(); return; }
+    resizeCards.disconnect();
     document.body.classList.remove('on-table', 'peeking');
     delete document.body.dataset.phase;
     ui.lastKey = '';
@@ -1117,9 +1155,23 @@
     share() { navigator.share?.({ title: '瞎掰俱樂部', text: `來房間 ${net.code} 一起瞎掰！`, url: shareLink(net.code) }).catch(() => {}); },
     async leave() { if (await ask('離開房間？', '離開')) send('leave'); },
     async kick(el) { const m = net.view.members.find(x => x.id === el.dataset.id); if (m && await ask(`請 ${esc(m.name)} 離開？`, '請他離開')) send('kick', { id: m.id }); },
-    color(el) {
-      send('color', { color: Number(el.dataset.val) });
-      document.querySelectorAll('.swatch').forEach(x => x.classList.toggle('on', x === el));
+    'local-face'(el) {
+      const seat = Number(el.dataset.seat);
+      modal(`第 ${seat + 1} 位換頭像`, `<p>點已入座的頭像，兩人就會交換造型。</p>
+        ${facesHtml(prefs.colors[seat], { seat })}<div class="acts">${btn('close', '取消', 'main paper')}</div>`);
+    },
+    'choose-face'(el) {
+      const group = el.closest('.swatches'), color = Number(el.dataset.val);
+      if (group.hasAttribute('data-seat')) {
+        const seat = Number(group.dataset.seat), other = prefs.colors.indexOf(color);
+        [prefs.colors[seat], prefs.colors[other]] = [color, prefs.colors[seat]];
+        savePrefs(); closeModal(); ui.error = ''; renderSetup();
+        Sound.play('pop');
+        return;
+      }
+      group.querySelectorAll('.swatch').forEach(x => x.setAttribute('aria-pressed', x === el));
+      if (ui.page === 'entry') prefs.color = color;
+      else group.closest('form').querySelector('.error').textContent = '';
     },
     'me-edit'() { meModal(); },
     start() { send('start'); },
@@ -1155,30 +1207,62 @@
     }
   });
   document.addEventListener('input', e => {
-    if (e.target.matches('[data-name]')) { prefs.names[Number(e.target.dataset.name)] = e.target.value; savePrefs(); }
-    if (e.target.matches('.code-input')) e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, '');
+    if (e.target.matches('.seat input')) {
+      prefs.names[Number(e.target.dataset.name)] = e.target.value;
+      document.getElementById('s-error').textContent = ui.error = '';
+      savePrefs();
+    }
+    if (ui.page === 'entry' && e.target.name === 'name') prefs.name = e.target.value;
+    if (e.target.matches('.code-input')) ui.code = e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, '');
   });
-  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('.seat input')) e.target.blur(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || !e.target.matches?.('.seat input')) return;
+    e.preventDefault();
+    const next = e.target.closest('.seat').nextElementSibling;
+    if (next) next.querySelector('input').focus(); else e.target.blur();
+  });
   document.addEventListener('submit', async e => {
     const form = e.target.closest('[data-form]');
     if (!form) return;
     e.preventDefault();
     const data = Object.fromEntries(new FormData(form));
     const kind = form.dataset.form;
-    if (kind === 'rename') { send('rename', { name: data.name }); closeModal(); return; }
+    const selected = form.querySelector('.swatch[aria-pressed="true"]');
+    if (selected?.disabled) {
+      form.querySelector('.error').textContent = '這個頭像有人選了，換一個吧。';
+      return;
+    }
+    const color = selected ? Number(selected.dataset.val) : undefined;
+    if (kind === 'rename') {
+      const submit = form.querySelector('[type="submit"]');
+      submit.disabled = true;
+      try {
+        const res = await apiCall(`rooms/${net.code}/act`, { type: 'rename', name: data.name, color });
+        ui.error = '';
+        applyView(res.view);
+        prefs.name = res.view.members.find(m => m.id === res.view.you).name;
+        prefs.color = color;
+        savePrefs();
+        if (form.isConnected) closeModal();
+      } catch (err) {
+        form.querySelector('.error').textContent = err.message;
+        submit.disabled = false;
+      }
+      return;
+    }
     const name = String(data.name || '').trim();
     if (!name) { ui.error = '填個名字'; return render(); }
     prefs.name = name; savePrefs();
     ui.busy = true; ui.error = ''; render();
     try {
       if (kind === 'create') {
-        const res = await apiCall('rooms', { name });
+        const res = await apiCall('rooms', { name, color });
         enterRoom(res.code, res.token, res.view);
       } else {
         const code = String(data.code || '').toUpperCase();
         ui.code = code;
         if (!/^[A-Z]{4}$/.test(code)) throw new Error('代碼是四個英文字母');
-        const res = await apiCall(`rooms/${code}/join`, { name });
+        const res = await apiCall(`rooms/${code}/join`, { name, color });
         enterRoom(res.code, res.token, res.view);
       }
     } catch (err) { ui.error = err.message; render(); }
